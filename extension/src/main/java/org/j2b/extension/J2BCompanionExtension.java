@@ -93,6 +93,48 @@ public class J2BCompanionExtension implements Extension {
     private final Map<String, TridentSpec> tridentsByBedrockId = new LinkedHashMap<>();
     private boolean registriesLoaded = false;
 
+    public J2BCompanionExtension() {
+        patchGeyserTridentUseAnimation();
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void patchGeyserTridentUseAnimation() {
+        try {
+            ClassLoader cl = this.getClass().getClassLoader().getParent();
+            if (cl == null) {
+                cl = this.getClass().getClassLoader();
+            }
+            Class<?> populatorCls;
+            try {
+                populatorCls = Class.forName("org.geysermc.geyser.registry.populator.CustomItemRegistryPopulator", true, cl);
+            } catch (ClassNotFoundException e) {
+                populatorCls = Class.forName("org.geysermc.geyser.registry.populator.CustomItemRegistryPopulator");
+            }
+            Class<?> animEnumCls = Class.forName(
+                "org.geysermc.mcprotocollib.protocol.data.game.item.component.Consumable$ItemUseAnimation",
+                true,
+                populatorCls.getClassLoader()
+            );
+            Object tridentEnum = Enum.valueOf((Class<Enum>) animEnumCls, "TRIDENT");
+            java.lang.reflect.Field f = populatorCls.getDeclaredField("BEDROCK_ANIMATIONS");
+            f.setAccessible(true);
+            Map existing = (Map) f.get(null);
+            if (existing != null && !existing.containsKey(tridentEnum)) {
+                Map updated = new LinkedHashMap(existing);
+                updated.put(tridentEnum, Integer.valueOf(6));
+                Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+                java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                long offset = (Long) unsafeCls.getMethod("staticFieldOffset", java.lang.reflect.Field.class).invoke(unsafe, f);
+                Object base = unsafeCls.getMethod("staticFieldBase", java.lang.reflect.Field.class).invoke(unsafe, f);
+                unsafeCls.getMethod("putObject", Object.class, long.class, Object.class)
+                    .invoke(unsafe, base, offset, Collections.unmodifiableMap(updated));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private Path resolveRegistryFile(Path dataFolder, String fileName) {
         Path direct = dataFolder.resolve(fileName);
         if (Files.isRegularFile(direct)) {
@@ -267,7 +309,7 @@ public class J2BCompanionExtension implements Extension {
             }
             return;
         }
-        if (event.entityType().is(TRIDENT_ENTITY_ID) && !this.tridentsByBedrockId.isEmpty()) {
+        if (event.entityType().is(TRIDENT_ENTITY_ID) && this.tridentsByBedrockId.size() > 1) {
             TridentSpec firstTrident = this.tridentsByBedrockId.values().iterator().next();
             if (firstTrident.definition != null) {
                 event.definition(firstTrident.definition);

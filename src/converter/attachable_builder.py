@@ -384,8 +384,8 @@ def build_thrown_trident_geometry(
         if b.get("name") == "root_item":
             b["parent"] = "pole"
             b["pivot"] = [0.0, 24.0, 0.0]
-            # Vanilla thrown_trident pole points downward along -Y before animation.trident.move flips it
-            b["rotation"] = [180.0, 0.0, 0.0]
+            # Vanilla geometry.trident has shaft along +Y (0..25) and tip at y=25..31 around pivot [0,24,0]
+            b.pop("rotation", None)
     pole_bone = {
         "name": "pole",
         "pivot": [0.0, 24.0, 0.0],
@@ -420,12 +420,15 @@ def build_thrown_trident_entity(
                     "move": "animation.trident.move",
                 },
                 "scripts": {
+                    "pre_animation": [
+                        "variable.is_enchanted = query.is_enchanted;",
+                    ],
                     "animate": [
                         "move",
-                    ]
+                    ],
                 },
                 "render_controllers": [
-                    "controller.render.item_default",
+                    "controller.render.trident",
                 ],
             }
         },

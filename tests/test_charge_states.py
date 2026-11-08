@@ -181,6 +181,17 @@ class TestChargeStates(unittest.TestCase):
 
             thrown_ent = out / "TestTrident_bedrock" / "entity" / "thrown_trident.entity.json"
             self.assertTrue(thrown_ent.is_file(), "Thrown trident entity should be generated")
+            ent_desc = json.loads(thrown_ent.read_text(encoding="utf-8"))["minecraft:client_entity"]["description"]
+            self.assertEqual(ent_desc["render_controllers"], ["controller.render.trident"])
+            self.assertIn("variable.is_enchanted = query.is_enchanted;", ent_desc["scripts"]["pre_animation"])
+
+            anim_file = out / "TestTrident_bedrock" / "animations" / "j2b" / "custom_phonglon_1001.animation.json"
+            anims = json.loads(anim_file.read_text(encoding="utf-8"))["animations"]
+            fp_throw = anims["animation.j2b.custom_phonglon_1001.first_person_throw"]
+            self.assertEqual(fp_throw["loop"], "hold_on_last_frame")
+            self.assertEqual(fp_throw["animation_length"], 0.35)
+            self.assertIsInstance(fp_throw["bones"]["root_item"]["position"], dict)
+
             tr_reg = out / "custom_mappings" / "trident_registry.json"
             self.assertTrue(tr_reg.is_file(), "trident_registry.json should be generated")
 
