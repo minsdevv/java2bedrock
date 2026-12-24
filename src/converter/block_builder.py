@@ -88,7 +88,7 @@ def build_geyser_block_mappings_v1(blocks: List[ParsedCustomBlock]) -> Dict[str,
                     "translation": [0.0, 0.0, 0.0],
                 }
 
-            clean_pred = blk.state_predicate.strip("[]")
+            clean_pred = ",".join(sorted(blk.state_predicate.strip("[]").split(",")))
             state_overrides[clean_pred] = state_entry
 
         blocks_root[base_block] = {

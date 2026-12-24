@@ -1,6 +1,29 @@
 """3D Voxel-to-Bedrock Bone & Display Matrix Math Utilities."""
 
+import math
 from typing import Any, Dict, List, Optional, Tuple
+
+
+def rescaled_element_bounds(element: Dict[str, Any]) -> Tuple[List[float], List[float]]:
+    """Apply Java element rescale perpendicular to its rotation axis, about its origin."""
+    start = [float(v) for v in element.get("from", [0, 0, 0])]
+    end = [float(v) for v in element.get("to", [16, 16, 16])]
+    rotation = element.get("rotation") or {}
+    if rotation.get("rescale") and float(rotation.get("angle", 0)) != 0:
+        factor = 1.0 / math.cos(math.radians(float(rotation["angle"])))
+        pivot = rotation.get("origin", [8, 8, 8])
+        for index, axis in enumerate("xyz"):
+            if axis != rotation.get("axis", "y"):
+                start[index] = pivot[index] + (start[index] - pivot[index]) * factor
+                end[index] = pivot[index] + (end[index] - pivot[index]) * factor
+    return start, end
+
+
+def face_texture_key(face: Dict[str, Any]) -> str:
+    """Keep independently tinted faces in separate atlas regions."""
+    key = str(face.get("texture", "")).lstrip("#")
+    index = int(face.get("tintindex", -1))
+    return f"{key}|tint={index}" if index >= 0 else key
 
 
 def java_box_to_bedrock_cube(
@@ -56,6 +79,34 @@ def java_rotation_to_bedrock(rotation_obj: Optional[Dict[str, Any]]) -> Tuple[Li
     return pivot, rot
 
 
+def java_face_uv_rect(
+    face_name: str,
+    face_data: Dict[str, Any],
+    from_pos: List[float],
+    to_pos: List[float],
+) -> List[float]:
+    """Resolve explicit or implicit Java face UVs in the model's 0..16 space."""
+    raw_uv = face_data.get("uv")
+    if not raw_uv or len(raw_uv) != 4:
+        # Auto-compute default UV from element bounds like vanilla Minecraft
+        fx, fy, fz = from_pos
+        tx, ty, tz = to_pos
+        if face_name == "north":
+            raw_uv = [16.0 - tx, 16.0 - ty, 16.0 - fx, 16.0 - fy]
+        elif face_name == "south":
+            raw_uv = [fx, 16.0 - ty, tx, 16.0 - fy]
+        elif face_name == "east":
+            raw_uv = [16.0 - tz, 16.0 - ty, 16.0 - fz, 16.0 - fy]
+        elif face_name == "west":
+            raw_uv = [fz, 16.0 - ty, tz, 16.0 - fy]
+        elif face_name == "down":
+            raw_uv = [fx, 16.0 - tz, tx, 16.0 - fz]
+        else:  # up, down
+            raw_uv = [fx, fz, tx, tz]
+
+    return [float(x) for x in raw_uv]
+
+
 def java_face_uv_to_bedrock(
     face_name: str,
     face_data: Dict[str, Any],
@@ -64,20 +115,8 @@ def java_face_uv_to_bedrock(
     tex_width: int = 16,
     tex_height: int = 16,
 ) -> Dict[str, Any]:
-    """Convert Java per-face UV [u1, v1, u2, v2] (in 0..16 space) to Bedrock per-face UV."""
-    raw_uv = face_data.get("uv")
-    if not raw_uv or len(raw_uv) != 4:
-        # Auto-compute default UV from element bounds like vanilla Minecraft
-        fx, fy, fz = from_pos
-        tx, ty, tz = to_pos
-        if face_name in ("north", "south"):
-            raw_uv = [fx, 16.0 - ty, tx, 16.0 - fy]
-        elif face_name in ("east", "west"):
-            raw_uv = [fz, 16.0 - ty, tz, 16.0 - fy]
-        else:  # up, down
-            raw_uv = [fx, fz, tx, tz]
-
-    u1, v1, u2, v2 = [float(x) for x in raw_uv]
+    """Convert a Java face UV rectangle to pixel coordinates on a Bedrock texture."""
+    u1, v1, u2, v2 = java_face_uv_rect(face_name, face_data, from_pos, to_pos)
     scale_u = tex_width / 16.0
     scale_v = tex_height / 16.0
 
@@ -104,7 +143,7 @@ def _axis_bones(
 ) -> Dict[str, Any]:
     """Split a Java display transform (translation/rotation/scale) over the x/y/z bones.
 
-    Java applies translation, then rotation about the model centre, then scale. Bedrock
+    The matrix is translation * rotation * scale (vertices are scaled first). Bedrock
     bone rotation is split per axis (x outermost) with the Java Y/X signs flipped for the
     handedness change, mirroring the proven Geyser/Java2Bedrock layout.
     """
@@ -127,20 +166,80 @@ def _axis_bones(
                 round(pos_sign[2] * float(trans[2]) * pos_scale, 4),
             ]
         if scale:
-            x_bone["scale"] = [round(float(v) * (pos_scale if pos_scale != 1.0 else 1.0), 4) for v in scale]
+            converted_scale = [round(float(v) * pos_scale, 4) for v in scale]
+            if len(set(converted_scale)) > 1:
+                # Nonuniform scaling must precede every rotation; applying it on x
+                # instead would stretch the already rotated y/z axes.
+                bones.setdefault(f"{root_bone}_z", {})["scale"] = converted_scale
+            else:
+                x_bone["scale"] = converted_scale
     elif default_rot is not None:
         x_bone["rotation"] = default_rot
-    if "scale" not in x_bone and default_scale is not None:
+    if "scale" not in x_bone and default_scale is not None and not (cfg and cfg.get("scale")):
         x_bone["scale"] = default_scale
     if x_bone:
         bones[f"{root_bone}_x"] = x_bone
     return bones
 
 
+def apply_context_scales(
+    doc: Dict[str, Any], animation_map: Dict[str, str],
+    context_scales: Optional[Dict[str, List[float]]], root_bone: str = "root_item",
+) -> None:
+    """Preserve supported modern per-context axis flips without flipping GUI icons."""
+    poses = {"first_person": "firstperson_righthand", "first_person_left": "firstperson_lefthand",
+             "third_person": "thirdperson_righthand", "third_person_left": "thirdperson_lefthand",
+             "head": "head"}
+    for pose, context in poses.items():
+        scale = (context_scales or {}).get(context, [1, 1, 1])
+        if scale == [1, 1, 1] or pose not in animation_map:
+            continue
+        bones = doc["animations"][animation_map[pose]]["bones"]
+        # Java applies localTransform to raw model coordinates, not about its
+        # display pivot at [8,8,8]. The geometry's local bone uses Java [0,0,0].
+        bone = bones.setdefault(f"{root_bone}_local", {})
+        existing = bone.get("scale", [1, 1, 1])
+        if isinstance(existing, (float, int)):
+            existing = [existing] * 3
+        bone["scale"] = [existing[i] * scale[i] for i in range(3)]
+
+
+def _left_hand_config(
+    left: Optional[Dict[str, Any]], right: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Match Java ItemTransforms fallback and ItemTransform.apply(leftHand=true)."""
+    source = left if left is not None else right
+    if source is None:
+        return None
+    result = dict(source)
+    rotation = source.get("rotation", [0, 0, 0])
+    result["rotation"] = [rotation[0], -rotation[1], -rotation[2]]
+    # Translation X is mirrored by the caller's pos_sign; do not mirror twice.
+    return result
+
+
+def generated_headwear_depth_offset(display: Dict[str, Any]) -> float:
+    """Keep a front-facing generated accessory outside Bedrock's inflated head layer.
+
+    Generated item front Z is -.5 model units; the head-slot multiplier is .625.
+    Bedrock's outer skin surface is 4.25 units from the centre. Keep an additional
+    eighth of a unit clear, without moving hats or side-mounted head accessories.
+    """
+    cfg = display.get("head", {})
+    rotation = cfg.get("rotation", [0, 0, 0])
+    translation = cfg.get("translation", [0, 0, 0])
+    scaling = cfg.get("scale", [1, 1, 1])
+    if any(rotation) or translation[2] > -4 or abs(translation[0]) > 4 or scaling[2] <= 0:
+        return 0.0
+    front = (translation[2] - .5 * scaling[2]) * .625
+    return round(min(0.0, -4.375 - front), 4)
+
+
 def build_display_animation(
     short_name: str,
     display_settings: Dict[str, Dict[str, List[float]]],
     root_bone: str = "root_item",
+    context_scales: Optional[Dict[str, List[float]]] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, str]]:
     """Build Bedrock attachable animations (3rd/1st person main+off hand, head, disable).
 
@@ -187,42 +286,11 @@ def build_display_animation(
     hand1 = {"rotation": [90, 60, -40], "position": [4, 10, 4], "scale": fp_scale}
     hand1_left = {"rotation": [90, -60, 40], "position": [-4, 10, 4], "scale": fp_scale}
 
-    def _mirror_hand(src: Dict[str, Any]) -> Dict[str, Any]:
-        rot = src.get("rotation", [0.0, 0.0, 0.0])
-        pos = src.get("translation", [0.0, 0.0, 0.0])
-        out: Dict[str, Any] = {
-            "rotation": [float(rot[0]), -float(rot[1]), -float(rot[2])],
-            "translation": [-float(pos[0]), float(pos[1]), float(pos[2])],
-        }
-        if "scale" in src:
-            out["scale"] = src["scale"]
-        return out
-
-    def _with_scale_fallback(
-        left_cfg: Optional[Dict[str, Any]],
-        right_cfg: Optional[Dict[str, Any]],
-    ) -> Optional[Dict[str, Any]]:
-        """Java often omits scale on lefthand; inherit from righthand so offhand isn't tiny/invisible."""
-        if not left_cfg:
-            return left_cfg
-        if "scale" not in left_cfg and right_cfg and "scale" in right_cfg:
-            left_cfg = dict(left_cfg)
-            left_cfg["scale"] = right_cfg["scale"]
-        return left_cfg
-
     tpr_cfg = display_settings.get("thirdperson_righthand")
-    tpl_cfg = display_settings.get("thirdperson_lefthand")
-    if not tpl_cfg and tpr_cfg:
-        tpl_cfg = _mirror_hand(tpr_cfg)
-    else:
-        tpl_cfg = _with_scale_fallback(tpl_cfg, tpr_cfg)
+    tpl_cfg = _left_hand_config(display_settings.get("thirdperson_lefthand"), tpr_cfg)
 
     fpr_cfg = display_settings.get("firstperson_righthand")
-    fpl_cfg = display_settings.get("firstperson_lefthand")
-    if not fpl_cfg and fpr_cfg:
-        fpl_cfg = _mirror_hand(fpr_cfg)
-    else:
-        fpl_cfg = _with_scale_fallback(fpl_cfg, fpr_cfg)
+    fpl_cfg = _left_hand_config(display_settings.get("firstperson_lefthand"), fpr_cfg)
 
     add("third_person", dict(hand3),
         _axis_bones(root_bone, tpr_cfg, pos_sign=(-1, 1, 1)))
@@ -255,8 +323,8 @@ def build_display_animation(
                         round(-float(h_rot[1]), 4),
                         round(float(h_rot[2]), 4),
                     ],
-                    "position": [round(-float(h_trans[0]), 4), 0.0, z_pos],
-                    "scale": [round(float(s), 4) for s in h_scale],
+                    "position": [round(-float(h_trans[0]) * 0.625, 4), 0.0, z_pos],
+                    "scale": [round(float(s) * 0.625, 4) for s in h_scale],
                 }
             },
         }
@@ -267,9 +335,12 @@ def build_display_animation(
             root_bone, head_cfg, pos_sign=(-1, 1, 1),
             pos_scale=0.625, default_scale=0.625,
         )
-        if f"{root_bone}_x" not in head_axis:
-            head_axis[f"{root_bone}_x"] = {"scale": 0.625}
-        add("head", {"position": [0, 19.9, 0]}, head_axis)
+        # Java small armor stands use a 0.75 head (BabyModelTransform: 1.5 / 2.0).
+        # Geyser sets entity SCALE=0.5 + BABY flag, and GeyserIntegratedPack's
+        # armor_stand.entity.json already scales the head bone by v.head_scale=1.3984
+        # when q.is_baby is true (0.5 * 1.3984 = 0.6992). Multiply only by the
+        # remaining 0.75 / 0.6992 = 1.0727 so we don't double-scale to 1.0488 (~+40%).
+        add("head", {"position": [0, 19.9, 0], "scale": "query.is_baby ? 1.0727 : 1.0"}, head_axis)
 
     animations["animation.j2b.disable"] = {
         "loop": True,
@@ -279,56 +350,5 @@ def build_display_animation(
     anim_map["disable"] = "animation.j2b.disable"
 
     doc = {"format_version": "1.8.0", "animations": animations}
-    return doc, anim_map
-
-
-def build_trident_animation(
-    short_name: str,
-    display_settings: Dict[str, Dict[str, List[float]]],
-    throwing_display: Optional[Dict[str, Dict[str, List[float]]]] = None,
-    root_bone: str = "root_item",
-) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    """Build Bedrock attachable animations for a 3D Trident (including 3rd/1st person throw poses)."""
-    doc, anim_map = build_display_animation(short_name, display_settings, root_bone=root_bone)
-    animations = doc["animations"]
-    pre = f"animation.j2b.{short_name}"
-
-    tpr_cfg = display_settings.get("thirdperson_righthand")
-    fpr_cfg = display_settings.get("firstperson_righthand")
-
-    # Bedrock's brandish_spear raises the player's arm overhead (~180 deg), so invert root X/Z
-    tp_throw_root = {"rotation": [-90, 0, 0], "position": [0, 13, 3]}
-    tp_throw_axis = _axis_bones(root_bone, tpr_cfg, pos_sign=(-1, 1, 1))
-
-    tp_bones: Dict[str, Any] = {root_bone: tp_throw_root}
-    tp_bones.update(tp_throw_axis)
-    animations[f"{pre}.third_person_throw"] = {"loop": True, "bones": tp_bones}
-    anim_map["third_person_throw"] = f"{pre}.third_person_throw"
-
-    fp_throw_root = {
-        "rotation": {
-            "0.0": [90, 60, -40],
-            "0.2": [145, 55, -35],
-            "0.35": [165, 55, -35],
-        },
-        "position": {
-            "0.0": [4, 10, 4],
-            "0.2": [3, 16, 4],
-            "0.35": [2, 18, 5],
-        },
-        "scale": 1.5,
-    }
-    fp_throw_axis = _axis_bones(
-        root_bone, fpr_cfg, pos_sign=(-1, 1, -1), default_rot=[0.1, 0.1, 0.1]
-    )
-
-    fp_bones: Dict[str, Any] = {root_bone: fp_throw_root}
-    fp_bones.update(fp_throw_axis)
-    animations[f"{pre}.first_person_throw"] = {
-        "loop": "hold_on_last_frame",
-        "animation_length": 0.35,
-        "bones": fp_bones,
-    }
-    anim_map["first_person_throw"] = f"{pre}.first_person_throw"
-
+    apply_context_scales(doc, anim_map, context_scales, root_bone)
     return doc, anim_map

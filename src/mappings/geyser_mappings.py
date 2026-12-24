@@ -53,7 +53,8 @@ VANILLA_WEAPONS_AND_TOOLS = {
     "wooden_axe", "stone_axe", "iron_axe", "golden_axe", "diamond_axe", "netherite_axe",
     "wooden_shovel", "stone_shovel", "iron_shovel", "golden_shovel", "diamond_shovel", "netherite_shovel",
     "wooden_hoe", "stone_hoe", "iron_hoe", "golden_hoe", "diamond_hoe", "netherite_hoe",
-    "bow", "crossbow", "trident", "mace", "fishing_rod", "carrot_on_a_stick",
+    "wooden_spear", "stone_spear", "copper_spear", "iron_spear", "golden_spear", "diamond_spear", "netherite_spear",
+    "bow", "crossbow", "mace", "fishing_rod", "carrot_on_a_stick",
     "warped_fungus_on_a_stick", "brush", "spyglass", "shears", "flint_and_steel",
 }
 
@@ -96,11 +97,23 @@ def is_model_handheld(model: ParsedJavaModel) -> bool:
     return _has_kw(WEAPON_TOOL_KEYWORDS, model.model_id, model.short_name)
 
 
+def is_model_headwear(model: ParsedJavaModel) -> bool:
+    """Recognize explicit head accessories, including flat generated hats."""
+    equipped = model.components.get("minecraft:equippable", {})
+    return equipped.get("slot") == "head" or _has_kw(
+        ("hat", "helmet", "cap", "mask", "crown", "glasses", "ears", "backpack"),
+        model.model_id,
+    )
+
+
 def build_geyser_item_mappings_v2(models: List[ParsedJavaModel]) -> Dict[str, Any]:
     """Build Geyser 2.11+ format_version: 2 item mappings JSON (Minecraft 26.3 compatible)."""
     items_by_java_id: Dict[str, List[Dict[str, Any]]] = {}
 
     for model in models:
+        if model.java_base_item == "minecraft:trident" or model.java_base_item.endswith(":trident"):
+            # Custom tridents are skipped to preserve vanilla Bedrock trident rendering & projectiles.
+            continue
         icon_name = f"j2b_{model.short_name}"
         is_handheld = is_model_handheld(model)
         bedrock_options = {
@@ -118,22 +131,15 @@ def build_geyser_item_mappings_v2(models: List[ParsedJavaModel]) -> Dict[str, An
             ),
             model.model_id, model.short_name,
         )
-        is_wearable_head = (
-            _has_kw(
-                ("hat", "helmet", "cap", "mask", "crown", "glasses", "iawearables"),
-                model.model_id,
-            )
-            or (model.components and model.components.get("minecraft:equippable", {}).get("slot") == "head")
-        )
+        is_wearable_head = is_model_headwear(model)
 
         if (
-            model.is_3d
+            (model.is_3d or "head" in model.display)
             and "minecraft:equippable" not in components
             and not any(
                 armor_kw in model.java_base_item
                 for armor_kw in ("helmet", "chestplate", "leggings", "boots")
             )
-            and not is_weapon_or_tool
             and is_wearable_head
         ):
             components["minecraft:equippable"] = {"slot": "head"}
@@ -219,6 +225,8 @@ def build_geyser_item_mappings_v1(models: List[ParsedJavaModel]) -> Dict[str, An
     items_by_java_id: Dict[str, List[Dict[str, Any]]] = {}
 
     for model in models:
+        if model.java_base_item == "minecraft:trident" or model.java_base_item.endswith(":trident"):
+            continue
         icon_name = f"j2b_{model.short_name}"
         entry: Dict[str, Any] = {
             "name": model.short_name,

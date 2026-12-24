@@ -24,7 +24,10 @@ def convert_java_bitmap_fonts(
     bedrock_dir: Path,
     filter_gui_backgrounds: bool = True,
 ) -> int:
-    """Convert Java assets/*/font/*.json bitmap glyphs (PUA U+E000..U+F8FF) into Bedrock font/glyph_XX.png sheets.
+    """Convert private-use and explicit single-character bitmap glyphs to Bedrock sheets.
+
+    Oraxen also assigns non-private-use BMP characters (for example U+A410).
+    Keep those explicit graphical glyphs without replacing ordinary text atlases.
 
     Returns:
         Total number of custom bitmap characters converted.
@@ -93,7 +96,8 @@ def convert_java_bitmap_fonts(
                 for r_idx, row_str in enumerate(chars_rows):
                     for c_idx, ch in enumerate(row_str):
                         codepoint = ord(ch)
-                        if codepoint == 0 or codepoint < 0xE000 or codepoint > 0xFFFF:
+                        standalone_custom = codepoint >= 0x80 and chars_rows == [ch]
+                        if codepoint > 0xFFFF or (codepoint < 0xE000 and not standalone_custom):
                             continue
                         page = (codepoint >> 8) & 0xFF
                         low = codepoint & 0xFF

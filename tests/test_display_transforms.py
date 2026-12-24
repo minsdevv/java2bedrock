@@ -60,7 +60,7 @@ class TestIconUpscale(unittest.TestCase):
 
     def test_wall_painting_flush_compensation(self):
         # Wall paintings in ItemsAdder: translation=[0, -31.25, -12], scale=[1.5, 1.5, 1.5]
-        # Toward-wall Z: java_tz + 5 → -7; Y=0 (y=16 was ~1 block too high); full Java scale.
+        # Toward-wall Z: java_tz + 5 → -7; Y=0 (y=16 was ~1 block too high); Java head slot scale * 0.625.
         disp = {
             "head": {
                 "rotation": [0, 180, 0],
@@ -72,7 +72,7 @@ class TestIconUpscale(unittest.TestCase):
         bones = doc["animations"][amap["head"]]["bones"]
         root = bones["root_item"]
         self.assertEqual(root["position"], [0.0, 0.0, -7.0])
-        self.assertEqual(root["scale"], [1.5, 1.5, 1.5])
+        self.assertEqual(root["scale"], [0.9375, 0.9375, 0.9375])
         self.assertEqual(root["rotation"], [0.0, -180.0, 0.0])
         self.assertNotIn("root_item_x", bones)
 
@@ -86,7 +86,7 @@ class TestIconUpscale(unittest.TestCase):
         fp = doc["animations"][amap["first_person"]]["bones"]["root_item"]
         self.assertEqual(fp["scale"], 1.5)
 
-    def test_lefthand_inherits_missing_scale(self):
+    def test_explicit_lefthand_missing_scale_defaults_to_identity(self):
         disp = {
             "thirdperson_righthand": {
                 "rotation": [0, 90, 0],
@@ -101,7 +101,7 @@ class TestIconUpscale(unittest.TestCase):
         }
         doc, amap = build_display_animation("katana", disp)
         left = doc["animations"][amap["third_person_left"]]["bones"]["root_item_x"]
-        self.assertEqual(left["scale"], [1.5, 1.5, 1.5])
+        self.assertNotIn("scale", left)
 
     def test_golden_models_displays(self):
         # 1. AK-47 (no head display, thirdperson handheld)

@@ -33,7 +33,7 @@ class TestScaffoldWorkflow(unittest.TestCase):
 
             v2 = json.loads(conv.mappings_v2_path.read_text(encoding="utf-8"))
             self.assertIn("minecraft:diamond_sword", v2["items"])
-            self.assertIn("minecraft:trident", v2["items"])
+            self.assertIn("minecraft:iron_spear", v2["items"])
 
     def test_cli_scaffold_and_build_subcommands(self):
         with tempfile.TemporaryDirectory() as td:

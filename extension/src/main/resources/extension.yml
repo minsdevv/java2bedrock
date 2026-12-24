@@ -2,6 +2,6 @@ id: javatobedrockcompanion
 name: JavaToBedrockCompanion
 main: org.j2b.extension.J2BCompanionExtension
 api: 2.11.0
-version: 1.0.0
+version: 1.2.2
 authors:
   - JavaToBedrock

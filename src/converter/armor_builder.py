@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 from typing import Any, Dict, Optional
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from ..parser.item_parser import ParsedJavaModel, normalize_identifier
 
@@ -271,6 +271,28 @@ def process_bedrock_armor_texture(
         with Image.open(src_path) as raw:
             im = raw.convert("RGBA")
             w, h = im.size
+
+            # ItemsAdder's shader atlas stores independent 64x32 armor columns.
+            # Its marker distinguishes this from a base+overlay image.
+            if (w >= 128 and w % 64 == 0 and h % 32 == 0
+                    and im.getpixel((0, 1)) == (255, 255, 255, 255)
+                    and im.getpixel((7, 7))[3] == 0):
+                tint = next((entry.get("value", entry.get("default")) for entry in model.tints
+                             if isinstance(entry, dict) and isinstance(entry.get("value", entry.get("default")), int)), None)
+                rgb = ((tint >> 16 & 255), (tint >> 8 & 255), (tint & 255)) if tint is not None else None
+                if rgb is None:
+                    rgb = next((color for name, color in KNOWN_ARMOR_HEX_COLORS.items()
+                                if name in model.short_name), (255, 255, 255))
+                column = next((i for i in range(1, w // 64)
+                               if im.getpixel((64 * i, 0))[:3] == rgb), 0)
+                out = im.crop((64 * column, 0, 64 * (column + 1), 32))
+                properties = im.getpixel((64 * column + 2, 0))
+                if column == 0 or properties[1] == 1:
+                    alpha = out.getchannel("A")
+                    out = ImageChops.multiply(out, Image.new("RGBA", out.size, (*rgb, 255)))
+                    out.putalpha(alpha)
+                out.save(dest_path)
+                return
 
             # If texture has 4:1 ratio (e.g. 128x32), split side-by-side frames (base and overlay)
             if w == h * 4:

@@ -12,6 +12,8 @@ from src.scaffold.project_scaffold import build_scaffold_project, scaffold_proje
 
 
 def _add_convert_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--java-pack-format", type=int, default=None,
+                        help="Java client resource-pack format used to select source overlays (default: pack.mcmeta).")
     parser.add_argument(
         "-i",
         "--input",
@@ -55,6 +57,8 @@ def _add_convert_arguments(parser: argparse.ArgumentParser) -> None:
         choices=[16, 32, 64, 128, 256, 512],
         help="Inventory icon resolution in px: 3D item icons are rendered at this size and square 2D icons are NEAREST-upscaled to it (default: 128).",
     )
+    parser.add_argument("--preserve-gui-framing", action="store_true",
+                        help="Preserve Java GUI framing even when a long model extends outside the inventory icon.")
     parser.add_argument(
         "--report",
         default=None,
@@ -78,7 +82,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description=(
             "Convert Minecraft Java Edition Resource Packs (1.14 - 26.3+) "
             "into Bedrock Edition .mcpack and GeyserMC Custom Mappings, "
-            "or scaffold/build multi-platform packs from YAML."
+            "or scaffold/build multi-platform packs from YAML. For Oraxen see migrate-furniture --help."
         ),
     )
     _add_convert_arguments(parser)
@@ -100,6 +104,8 @@ def _run_convert(args: argparse.Namespace) -> int:
         filter_gui_font_glyphs=not args.allow_gui_font_glyphs,
         icon_size=args.icon_size,
         report_path=args.report,
+        java_pack_format=args.java_pack_format,
+        fit_oversized_icons=not args.preserve_gui_framing,
     )
 
     print(f"✅ Conversion completed for '{result.pack_meta.name}'")
@@ -178,6 +184,20 @@ def _run_convert(args: argparse.Namespace) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
+
+    if raw_args and raw_args[0] == "migrate-furniture":
+        from src.converter.display_migration import migrate
+        parser = argparse.ArgumentParser(prog="java2bedrock migrate-furniture",
+            description="Convert Oraxen Armor Stand furniture to J2B ItemDisplay variants.")
+        for name in ("furniture", "java-pack", "bedrock-pack", "mappings", "output"):
+            parser.add_argument("--" + name, type=Path, required=True)
+        parser.add_argument("--overrides", type=Path, help="Optional JSON with per-item seat and placement settings.")
+        try:
+            result = migrate(**vars(parser.parse_args(raw_args[1:])))
+        except (ValueError, OSError, KeyError) as exc:
+            parser.error(str(exc))
+        print(f"Converted {len(result)} furniture models.")
+        return 0
 
     if raw_args and raw_args[0] == "scaffold":
         sp = argparse.ArgumentParser(

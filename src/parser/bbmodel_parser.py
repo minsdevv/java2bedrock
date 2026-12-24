@@ -102,6 +102,21 @@ def _walk_outliner(
     return direct_cube_uuids
 
 
+def _parse_kf_float(raw: Any, default: float = 0.0) -> float:
+    """Safely parse a Blockbench keyframe coordinate, treating blank/newline entries as default."""
+    if raw is None:
+        return default
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    text = str(raw).strip()
+    if not text:
+        return default
+    try:
+        return float(text)
+    except ValueError:
+        return default
+
+
 def _parse_bbmodel_animations(
     raw_anims: List[Dict[str, Any]],
     uuid_to_bone_name: Dict[str, str],
@@ -142,9 +157,9 @@ def _parse_bbmodel_animations(
                     dp_list = kf.get("data_points", [])
                     if dp_list and isinstance(dp_list[0], dict):
                         dp = dp_list[0]
-                        x = float(dp.get("x", 0.0))
-                        y = float(dp.get("y", 0.0))
-                        z = float(dp.get("z", 0.0))
+                        x = _parse_kf_float(dp.get("x", 0.0))
+                        y = _parse_kf_float(dp.get("y", 0.0))
+                        z = _parse_kf_float(dp.get("z", 0.0))
                         # Convert Blockbench keyframe signs to Bedrock bone space
                         if ch_name == "rotation":
                             vec = [round(-x, 4), round(-y, 4), round(z, 4)]

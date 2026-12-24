@@ -77,16 +77,40 @@ def _is_standard_unit_cube(parent: Optional[str], elements: List[Dict[str, Any]]
     return not bool(elements)
 
 
-def _multipart_when_to_state_str(when_obj: Dict[str, Any]) -> str:
-    """Convert a multipart 'when' dictionary into a canonical '[k1=v1,k2=v2]' state string."""
+def _multipart_when_to_state_strs(when_obj: Dict[str, Any]) -> List[str]:
+    """Expand a multipart 'when' dictionary (including OR/AND) into canonical '[k1=v1,...]' strings."""
+    if "OR" in when_obj and isinstance(when_obj["OR"], list):
+        expanded: List[str] = []
+        for branch in when_obj["OR"]:
+            if isinstance(branch, dict):
+                expanded.extend(_multipart_when_to_state_strs(branch))
+        return expanded
+
     if "AND" in when_obj and isinstance(when_obj["AND"], list):
         merged: Dict[str, str] = {}
         for sub in when_obj["AND"]:
             if isinstance(sub, dict):
                 for k, v in sub.items():
+                    if k in ("OR", "AND"):
+                        continue
                     merged[str(k)] = str(v).lower() if isinstance(v, bool) else str(v)
+        if not merged:
+            return []
+        for sub in when_obj["AND"]:
+            if not isinstance(sub, dict) or not isinstance(sub.get("OR"), list):
+                continue
+            branches = sub["OR"]
+            if branches and all(
+                isinstance(branch, dict) and branch and any(
+                    key in merged and str(value).startswith("!")
+                    and merged[key] == str(value)[1:]
+                    for key, value in branch.items()
+                )
+                for branch in branches
+            ):
+                return []
         parts = [f"{k}={merged[k]}" for k in sorted(merged.keys())]
-        return f"[{','.join(parts)}]"
+        return [f"[{','.join(parts)}]"]
 
     parts = []
     for k in sorted(when_obj.keys()):
@@ -95,7 +119,13 @@ def _multipart_when_to_state_str(when_obj: Dict[str, Any]) -> str:
         v = when_obj[k]
         val_str = str(v).lower() if isinstance(v, bool) else str(v)
         parts.append(f"{k}={val_str}")
-    return f"[{','.join(parts)}]" if parts else ""
+    return [f"[{','.join(parts)}]"] if parts else []
+
+
+def _multipart_when_to_state_str(when_obj: Dict[str, Any]) -> str:
+    """Convert a multipart 'when' dictionary into a canonical '[k1=v1,k2=v2]' state string."""
+    states = _multipart_when_to_state_strs(when_obj)
+    return states[0] if states else ""
 
 
 def _make_block_short_name(model_ref: str) -> str:
@@ -111,6 +141,7 @@ def _make_block_short_name(model_ref: str) -> str:
 def parse_java_pack_blocks(
     pack_root: Path,
     bedrock_ns: str = "j2b",
+    errors: Optional[List[Tuple[str, str]]] = None,
 ) -> List[ParsedCustomBlock]:
     """Scan assets/minecraft/blockstates/*.json for custom blocks."""
     results: List[ParsedCustomBlock] = []
@@ -125,7 +156,9 @@ def parse_java_pack_blocks(
         base_block = f"minecraft:{block_stem}"
         try:
             data = json.loads(bs_file.read_text(encoding="utf-8-sig"))
-        except Exception:
+        except Exception as exc:
+            if errors is not None:
+                errors.append((bs_file.relative_to(pack_root).as_posix(), f"malformed_json: {exc}"))
             continue
 
         entries_to_process: List[Tuple[str, Dict[str, Any]]] = []
@@ -151,8 +184,7 @@ def parse_java_pack_blocks(
                     continue
                 apply_obj = apply_val[0] if isinstance(apply_val, list) and apply_val else apply_val
                 if isinstance(apply_obj, dict):
-                    state_str = _multipart_when_to_state_str(when_obj)
-                    if state_str:
+                    for state_str in _multipart_when_to_state_strs(when_obj):
                         entries_to_process.append((state_str, apply_obj))
 
         for state_pred, apply_obj in entries_to_process:
@@ -219,6 +251,7 @@ def parse_java_pack_blocks(
 def parse_java_pack_furniture(
     pack_root: Path,
     bedrock_ns: str = "j2b",
+    errors: Optional[List[Tuple[str, str]]] = None,
 ) -> List[ParsedFurniture]:
     """Discover Display Furniture 3D models from furniture.json or assets/<ns>/models/**/furniture/*.json."""
     results: List[ParsedFurniture] = []
@@ -252,8 +285,9 @@ def parse_java_pack_furniture(
                         seat_height=info.get("seat_height"),
                     )
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            if errors is not None:
+                errors.append((furniture_cfg.relative_to(pack_root).as_posix(), f"malformed_json: {exc}"))
 
     # 2. Auto-discover 3D models under assets/<ns>/models/furniture/**/*.json
     assets_dir = pack_root / "assets"

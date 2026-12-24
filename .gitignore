@@ -12,6 +12,10 @@ env/
 build/
 dist/
 output/
+server_output/
+tmp_inspect/
+logs/
+.wrangler/
 samples/
 *.mcpack
 *.mcaddon
@@ -27,3 +31,5 @@ tests/tmp_*/
 .vscode/
 .idea/
 *.swp
+
+*.egg-info/

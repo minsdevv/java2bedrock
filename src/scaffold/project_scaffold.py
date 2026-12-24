@@ -260,7 +260,7 @@ def scaffold_project(
                 "texture": "item/ruby_sword",
             },
             "emerald_spear": {
-                "material": "TRIDENT",
+                "material": "IRON_SPEAR",
                 "custom_model_data": 1002,
                 "model": "item/emerald_spear",
             },
@@ -308,7 +308,7 @@ def scaffold_project(
 Khung dự án kiểu **Nexo / ItemsAdder** tự động biên dịch ra đồng thời:
 1. **Java Resource Pack** (`build/{project_name}_java.zip`)
 2. **Bedrock Resource Pack** (`build/{project_name}.mcpack`)
-3. **GeyserMC Custom Mappings v2** (`build/custom_mappings/items_v2.json`, `blocks.json`, `furniture_registry.json`, `mob_registry.json`, `trident_registry.json`)
+3. **GeyserMC Custom Mappings v2** (`build/custom_mappings/items_v2.json`, `blocks.json`, `furniture_registry.json`, `mob_registry.json`)
 
 ## Cấu trúc thư mục
 - `j2b.yml`: Cấu hình chung của pack (`name`, `namespace`, `bedrock_namespace`, `pack_format`, `icon_size`).
@@ -504,7 +504,7 @@ def build_scaffold_project(
         legacy_path = java_dir / "assets" / "minecraft" / "models" / "item" / f"{base_item}.json"
         legacy_path.parent.mkdir(parents=True, exist_ok=True)
         legacy_doc = {
-            "parent": "item/handheld" if "sword" in base_item or "axe" in base_item or "trident" in base_item else "item/generated",
+            "parent": "item/handheld" if any(k in base_item for k in ("sword", "axe", "spear")) else "item/generated",
             "textures": {"layer0": f"item/{base_item}"},
             "overrides": ov_sorted,
         }

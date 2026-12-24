@@ -205,6 +205,54 @@ class TestPhase4(unittest.TestCase):
                 self.assertIn("extension.yml", names)
                 self.assertIn("org/j2b/extension/J2BCompanionExtension.class", names)
 
+    def test_bbmodel_blank_newline_keyframe_defaults_to_zero(self) -> None:
+        from src.parser.bbmodel_parser import parse_bbmodel_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bb_path = Path(tmp) / "newline_kf.bbmodel"
+            bb_doc = {
+                "meta": {"format_version": "4.5", "model_format": "free"},
+                "name": "NewlineKf",
+                "resolution": {"width": 16, "height": 16},
+                "elements": [
+                    {
+                        "name": "cube",
+                        "uuid": "c1",
+                        "from": [0, 0, 0],
+                        "to": [4, 4, 4],
+                        "origin": [0, 0, 0],
+                        "faces": {"north": {"uv": [0, 0, 4, 4]}},
+                    }
+                ],
+                "outliner": [{"name": "root", "uuid": "b1", "origin": [0, 0, 0], "children": ["c1"]}],
+                "textures": [{"name": "t.png", "source": _make_base64_png(16, 16)}],
+                "animations": [
+                    {
+                        "name": "cast",
+                        "loop": "once",
+                        "length": 1.0,
+                        "animators": {
+                            "b1": {
+                                "name": "root",
+                                "type": "bone",
+                                "keyframes": [
+                                    {
+                                        "channel": "rotation",
+                                        "time": 0.0,
+                                        "data_points": [{"x": "\n", "y": "", "z": " 15.5 "}],
+                                    }
+                                ],
+                            }
+                        },
+                    }
+                ],
+            }
+            bb_path.write_text(json.dumps(bb_doc), encoding="utf-8")
+            mob = parse_bbmodel_file(bb_path)
+            self.assertIsNotNone(mob)
+            rot = mob.animations[0].bone_channels["root"]["rotation"]
+            self.assertEqual(list(rot.values())[0], [0.0, 0.0, 15.5])
+
 
 if __name__ == "__main__":
     unittest.main()

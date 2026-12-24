@@ -119,7 +119,7 @@ class TestChargeStates(unittest.TestCase):
             rc = json.loads(rc_path.read_text(encoding="utf-8"))
             self.assertIn("controller.render.j2b_bow", rc["render_controllers"])
 
-    def test_trident_states_and_thrown_entity(self):
+    def test_trident_is_skipped_and_spear_is_converted_handheld(self):
         from PIL import Image
         from src.packager.zip_packager import convert_java_pack
 
@@ -139,7 +139,15 @@ class TestChargeStates(unittest.TestCase):
                     "parent": "item/handheld",
                     "overrides": [
                         {"predicate": {"custom_model_data": 1001}, "model": "custom:item/phonglon"},
-                        {"predicate": {"throwing": 1, "custom_model_data": 1001}, "model": "custom:item/phonglon_throwing"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            (item_models / "iron_spear.json").write_text(
+                json.dumps({
+                    "parent": "item/handheld",
+                    "overrides": [
+                        {"predicate": {"custom_model_data": 1001}, "model": "custom:item/phonglon"},
                     ],
                 }),
                 encoding="utf-8",
@@ -164,42 +172,77 @@ class TestChargeStates(unittest.TestCase):
                 },
             }
             (custom_models / "phonglon.json").write_text(json.dumps(spear_model), encoding="utf-8")
-            throw_model = json.loads(json.dumps(spear_model))
-            throw_model["display"]["thirdperson_righthand"] = {"rotation": [180, 0, 0], "translation": [0, -2.25, -0.25]}
-            (custom_models / "phonglon_throwing.json").write_text(json.dumps(throw_model), encoding="utf-8")
-            (root / "pack.mcmeta").write_text(json.dumps({"pack": {"pack_format": 48, "description": "TridentTest"}}))
+            (root / "pack.mcmeta").write_text(json.dumps({"pack": {"pack_format": 48, "description": "SpearTest"}}))
 
             out = root / "output"
-            convert_java_pack(root, out, pack_name="TestTrident")
+            result = convert_java_pack(root, out, pack_name="TestSpear")
 
-            att_file = out / "TestTrident_bedrock" / "attachables" / "j2b" / "custom_phonglon_1001.json"
-            self.assertTrue(att_file.is_file(), "Trident attachable should be generated")
-            att = json.loads(att_file.read_text(encoding="utf-8"))["minecraft:attachable"]["description"]
-            self.assertEqual(att["render_controllers"], ["controller.render.j2b_trident"])
-            self.assertIn("third_person_throw", att["animations"])
-            self.assertIn("first_person_throw", att["animations"])
-
-            thrown_ent = out / "TestTrident_bedrock" / "entity" / "thrown_trident.entity.json"
-            self.assertTrue(thrown_ent.is_file(), "Thrown trident entity should be generated")
-            ent_desc = json.loads(thrown_ent.read_text(encoding="utf-8"))["minecraft:client_entity"]["description"]
-            self.assertEqual(ent_desc["render_controllers"], ["controller.render.trident"])
-            self.assertIn("variable.is_enchanted = query.is_enchanted;", ent_desc["scripts"]["pre_animation"])
-
-            anim_file = out / "TestTrident_bedrock" / "animations" / "j2b" / "custom_phonglon_1001.animation.json"
-            anims = json.loads(anim_file.read_text(encoding="utf-8"))["animations"]
-            fp_throw = anims["animation.j2b.custom_phonglon_1001.first_person_throw"]
-            self.assertEqual(fp_throw["loop"], "hold_on_last_frame")
-            self.assertEqual(fp_throw["animation_length"], 0.35)
-            self.assertIsInstance(fp_throw["bones"]["root_item"]["position"], dict)
-
-            tr_reg = out / "custom_mappings" / "trident_registry.json"
-            self.assertTrue(tr_reg.is_file(), "trident_registry.json should be generated")
+            # Custom tridents are skipped to preserve vanilla Bedrock trident & projectiles.
+            self.assertFalse((out / "TestSpear_bedrock" / "entity" / "thrown_trident.entity.json").exists())
+            self.assertFalse((out / "TestSpear_bedrock" / "render_controllers" / "j2b_trident.render_controllers.json").exists())
+            self.assertFalse((out / "TestSpear_bedrock" / "render_controllers" / "j2b_thrown_trident.render_controllers.json").exists())
+            self.assertFalse((out / "custom_mappings" / "trident_registry.json").exists())
 
             v2 = json.loads((out / "custom_mappings" / "items_v2.json").read_text(encoding="utf-8"))
-            self.assertIn("minecraft:trident", v2["items"])
-            self.assertEqual(len(v2["items"]["minecraft:trident"]), 1)
-            self.assertEqual(v2["items"]["minecraft:trident"][0]["type"], "legacy")
-            self.assertEqual(v2["items"]["minecraft:trident"][0]["custom_model_data"], 1001)
+            self.assertNotIn("minecraft:trident", v2["items"])
+            self.assertIn("minecraft:iron_spear", v2["items"])
+            spear_entry = v2["items"]["minecraft:iron_spear"][0]
+            self.assertEqual(spear_entry["custom_model_data"], 1001)
+            self.assertTrue(spear_entry["bedrock_options"]["display_handheld"])
+
+            spear_short = spear_entry["bedrock_identifier"].split(":", 1)[1]
+            att_file = out / "TestSpear_bedrock" / "attachables" / "j2b" / f"{spear_short}.json"
+            self.assertTrue(att_file.is_file(), "Spear 3D attachable should be generated")
+            att = json.loads(att_file.read_text(encoding="utf-8"))["minecraft:attachable"]["description"]
+            self.assertEqual(att["render_controllers"], ["controller.render.item_default"])
+            self.assertEqual(result.report.to_dict()["summary_by_status"]["skipped"], 1)
+
+    def test_modern_custom_namespace_spear_infers_base_item_and_deduplicates(self):
+        from PIL import Image
+        from src.packager.zip_packager import convert_java_pack
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            item_def = root / "assets" / "dropbox_pack" / "items" / "ia_auto" / "phong_lon.json"
+            model_file = root / "assets" / "dropbox_pack" / "models" / "item" / "diamond_spear" / "phonglon.json"
+            tex_file = root / "assets" / "dropbox_pack" / "textures" / "item" / "phonglon.png"
+            for p in (item_def, model_file, tex_file):
+                p.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGBA", (16, 16), (0, 200, 255, 255)).save(tex_file)
+            item_def.write_text(
+                json.dumps({
+                    "model": {
+                        "type": "minecraft:select",
+                        "property": "minecraft:display_context",
+                        "cases": [{
+                            "when": ["gui", "ground", "fixed", "on_shelf"],
+                            "model": {"type": "minecraft:model", "model": "dropbox_pack:item/diamond_spear/phonglon"},
+                        }],
+                        "fallback": {"type": "minecraft:model", "model": "dropbox_pack:item/diamond_spear/phonglon"},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            model_file.write_text(
+                json.dumps({
+                    "textures": {"0": "dropbox_pack:item/phonglon"},
+                    "elements": [{"from": [7.5, -10, 7.5], "to": [8.5, 28, 8.5],
+                                  "faces": {"north": {"uv": [0, 0, 2, 16], "texture": "#0"}}}],
+                }),
+                encoding="utf-8",
+            )
+            (root / "pack.mcmeta").write_text(json.dumps({"pack": {"pack_format": 84, "description": "ModernSpear"}}))
+
+            out = root / "output"
+            convert_java_pack(root, out, pack_name="ModernSpear")
+            v2 = json.loads((out / "custom_mappings" / "items_v2.json").read_text(encoding="utf-8"))
+            self.assertIn("minecraft:diamond_spear", v2["items"])
+            entries = v2["items"]["minecraft:diamond_spear"]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["type"], "definition")
+            self.assertEqual(entries[0]["model"], "dropbox_pack:ia_auto/phong_lon")
+            self.assertTrue(entries[0]["bedrock_options"]["display_handheld"])
+
 
 
 if __name__ == "__main__":

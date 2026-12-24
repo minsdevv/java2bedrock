@@ -1,12 +1,14 @@
 """Texture Atlas Stitcher, Multi-Layer 2D Compositor & Tintindex Processor."""
 
 import math
+import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageChops, ImageDraw
 
 from ..parser.item_parser import ParsedJavaModel, resolve_texture_path
+from .math_utils import face_texture_key, java_face_uv_rect, rescaled_element_bounds
 from .armor_builder import KNOWN_ARMOR_HEX_COLORS, detect_armor_slot
 
 
@@ -159,86 +161,100 @@ def compose_2d_layered_texture(
     return composite
 
 
+def build_generated_item_elements(image: Image.Image) -> List[Dict[str, Any]]:
+    """Extrude opaque horizontal pixel runs into Java-generated-item thickness."""
+    width, height = image.size
+    alpha = image.convert("RGBA").getchannel("A")
+    elements: List[Dict[str, Any]] = []
+    for row in range(height):
+        start: Optional[int] = None
+        for col in range(width + 1):
+            opaque = col < width and alpha.getpixel((col, row)) > 0
+            if opaque and start is None:
+                start = col
+            elif not opaque and start is not None:
+                left, right = 16 * start / width, 16 * col / width
+                top, bottom = 16 * row / height, 16 * (row + 1) / height
+                elements.append({
+                    "from": [left, 16 - bottom, 7.5], "to": [right, 16 - top, 8.5],
+                    "faces": {face: {"texture": "#layer0", "uv": [left, top, right, bottom]}
+                              for face in ("north", "south", "up", "down", "east", "west")},
+                })
+                start = None
+    return elements
+
+
+def _load_static_frame(path: Path) -> Image.Image:
+    """Use the first declared animation frame; leave static rectangular images intact."""
+    with Image.open(path) as source:
+        image = source.convert("RGBA")
+    metadata = path.with_name(path.name + ".mcmeta")
+    if not metadata.is_file():
+        return image
+    try:
+        animation = json.loads(metadata.read_text(encoding="utf-8-sig")).get("animation")
+        if not isinstance(animation, dict):
+            return image
+        width = int(animation.get("width", image.width if "height" in animation else min(image.size)))
+        height = int(animation.get("height", image.height if "width" in animation else width))
+        frames = animation.get("frames") or [0]
+        first = frames[0]
+        index = int(first.get("index", 0) if isinstance(first, dict) else first)
+        if width <= 0 or height <= 0 or width > image.width or height > image.height:
+            return image
+        cols = image.width // width
+        x, y = (index % cols) * width, (index // cols) * height
+        if x + width <= image.width and y + height <= image.height:
+            return image.crop((x, y, x + width, y + height))
+    except (ValueError, TypeError, OSError, IndexError):
+        pass
+    return image
+
+
 def build_model_texture_atlas(
     pack_root: Path,
     model: ParsedJavaModel,
 ) -> Tuple[Optional[Image.Image], int, int, Dict[str, Tuple[int, int, int, int]]]:
-    """Stitch multiple 3D model textures into a single Bedrock texture atlas if needed.
+    """Stitch texture/tint pairs, preserving a UV region for each face variant."""
+    requests: Dict[str, Tuple[str, Optional[Tuple[int, int, int]]]] = {}
+    for element in model.elements:
+        for face in element.get("faces", {}).values():
+            if not isinstance(face, dict):
+                continue
+            raw = str(face.get("texture", ""))
+            key = raw.lstrip("#")
+            ref = model.textures.get(key, "") if raw.startswith("#") else raw
+            tint = extract_tint_rgb_for_index(model.tints, int(face.get("tintindex", -1)))
+            requests[face_texture_key(face)] = (ref, tint)
+    for key, ref in model.textures.items():
+        if key != "particle":
+            requests.setdefault(key, (ref, None))
 
-    Returns:
-        (atlas_image, total_width, total_height, uv_offsets_by_key)
-    """
-    # Collect all texture keys actually used by element faces or defined in textures
-    used_keys: List[str] = []
-    face_tint_by_key: Dict[str, int] = {}
-
-    for elem in model.elements:
-        for face_data in elem.get("faces", {}).values():
-            if isinstance(face_data, dict):
-                t_key = str(face_data.get("texture", "")).lstrip("#")
-                if t_key and t_key not in used_keys:
-                    used_keys.append(t_key)
-                if "tintindex" in face_data and t_key:
-                    face_tint_by_key[t_key] = int(face_data["tintindex"])
-
-    for k in model.textures.keys():
-        if k != "particle" and k not in used_keys:
-            used_keys.append(k)
-
-    loaded_by_path: Dict[Path, Image.Image] = {}
-    key_to_path: Dict[str, Path] = {}
-
-    for k in used_keys:
-        tex_ref = model.textures.get(k)
-        if not tex_ref:
+    images: Dict[Tuple[Path, Optional[Tuple[int, int, int]]], Image.Image] = {}
+    regions: Dict[str, Tuple[Path, Optional[Tuple[int, int, int]]]] = {}
+    for key, (ref, tint) in requests.items():
+        if not ref or ref.startswith("#"):
             continue
-        p = resolve_texture_path(pack_root, tex_ref, allow_vanilla_fallback=True)
-        if p and p.is_file():
-            key_to_path[k] = p
-            if p not in loaded_by_path:
-                with Image.open(p) as im:
-                    img = im.convert("RGBA")
-                # If image is a vertical animated sprite strip (e.g. 16x96 with 6 stacked frames),
-                # crop the first square frame so static block and item models have crisp 1:1 UVs.
-                if img.height > img.width and img.height % img.width == 0:
-                    img = img.crop((0, 0, img.width, img.width))
-                # Apply tint if face has tintindex and model specifies tints
-                if k in face_tint_by_key:
-                    tint_rgb = extract_tint_rgb_for_index(model.tints, face_tint_by_key[k])
-                    if tint_rgb:
-                        img = apply_rgb_tint(img, tint_rgb)
-                elif model.tints:
-                    tint_rgb = extract_tint_rgb_for_index(model.tints, 0)
-                    if tint_rgb and any("tintindex" in fd for el in model.elements for fd in el.get("faces", {}).values() if isinstance(fd, dict)):
-                        img = apply_rgb_tint(img, tint_rgb)
-                loaded_by_path[p] = img
-
-    if not loaded_by_path:
+        path = resolve_texture_path(pack_root, ref, allow_vanilla_fallback=True)
+        if path and path.is_file():
+            identity = (path, tint)
+            if identity not in images:
+                image = _load_static_frame(path)
+                images[identity] = apply_rgb_tint(image, tint) if tint else image
+            regions[key] = identity
+    if not images:
         return None, 16, 16, {}
 
-    # Single unique texture file -> no stitching needed
-    if len(loaded_by_path) == 1:
-        only_path, only_img = next(iter(loaded_by_path.items()))
-        w, h = only_img.size
-        uv_offsets = {k: (0, 0, w, h) for k in key_to_path}
-        return only_img, w, h, uv_offsets
-
-    # Multiple distinct textures -> stitch horizontally into an atlas
-    unique_paths = list(loaded_by_path.keys())
-    total_w = sum(loaded_by_path[p].width for p in unique_paths)
-    max_h = max(loaded_by_path[p].height for p in unique_paths)
-
-    atlas = Image.new("RGBA", (total_w, max_h), (0, 0, 0, 0))
-    path_offsets: Dict[Path, Tuple[int, int, int, int]] = {}
-    cur_x = 0
-    for p in unique_paths:
-        sub_img = loaded_by_path[p]
-        atlas.paste(sub_img, (cur_x, 0))
-        path_offsets[p] = (cur_x, 0, sub_img.width, sub_img.height)
-        cur_x += sub_img.width
-
-    uv_offsets = {k: path_offsets[p] for k, p in key_to_path.items()}
-    return atlas, total_w, max_h, uv_offsets
+    total_width = sum(image.width for image in images.values())
+    height = max(image.height for image in images.values())
+    atlas = Image.new("RGBA", (total_width, height), (0, 0, 0, 0))
+    offsets: Dict[Tuple[Path, Optional[Tuple[int, int, int]]], Tuple[int, int, int, int]] = {}
+    cursor = 0
+    for identity, image in images.items():
+        atlas.paste(image, (cursor, 0))
+        offsets[identity] = (cursor, 0, image.width, image.height)
+        cursor += image.width
+    return atlas, total_width, height, {key: offsets[identity] for key, identity in regions.items()}
 
 
 def _solve_affine(
@@ -263,6 +279,7 @@ def render_model_isometric(
     pack_root: Path,
     model: ParsedJavaModel,
     size: int = 32,
+    fit_oversized: bool = True,
 ) -> Image.Image:
     """Render a 3D Java item/block model into an isometric 2D icon for Bedrock GUI/inventory."""
     elements = model.elements
@@ -274,44 +291,31 @@ def render_model_isometric(
 
     # Preload textures used by model
     loaded_textures: Dict[str, Image.Image] = {}
-    for k, v in model.textures.items():
+    texture_refs = dict(model.textures)
+    for element in elements:
+        for face in element.get("faces", {}).values():
+            if isinstance(face, dict):
+                ref = str(face.get("texture", ""))
+                if ref and not ref.startswith("#"):
+                    texture_refs[ref] = ref
+    for k, v in texture_refs.items():
         if not v or v.startswith("#"):
             continue
         p = resolve_texture_path(pack_root, v, allow_vanilla_fallback=True)
         if p and p.is_file():
             try:
-                with Image.open(p) as raw:
-                    loaded_im = raw.convert("RGBA")
-                    if loaded_im.height > loaded_im.width and loaded_im.height % loaded_im.width == 0:
-                        loaded_im = loaded_im.crop((0, 0, loaded_im.width, loaded_im.width))
-                    loaded_textures[k] = loaded_im
+                loaded_textures[k] = _load_static_frame(p)
             except Exception:
                 pass
 
-    min_x = min(float(el.get("from", [0, 0, 0])[0]) for el in elements)
-    max_x = max(float(el.get("to", [16, 16, 16])[0]) for el in elements)
-    min_y = min(float(el.get("from", [0, 0, 0])[1]) for el in elements)
-    max_y = max(float(el.get("to", [16, 16, 16])[1]) for el in elements)
-    min_z = min(float(el.get("from", [0, 0, 0])[2]) for el in elements)
-    max_z = max(float(el.get("to", [16, 16, 16])[2]) for el in elements)
-
-    cx = (min_x + max_x) / 2.0
-    cy = (min_y + max_y) / 2.0
-    cz = (min_z + max_z) / 2.0
-
-    # Extract display.gui rotation if available, otherwise default to standard Minecraft GUI Isometric
-    gui_disp = model.display.get("gui", {}) if hasattr(model, "display") and model.display else {}
-    gui_rot = gui_disp.get("rotation") if gui_disp else None
-
-    # [30, 225, 0] in Minecraft coordinates is isometric (Pitch 30 deg, Yaw -45 deg)
-    if not gui_rot or gui_rot == [30, 225, 0] or gui_rot == [30, -45, 0]:
-        rx_deg, ry_deg, rz_deg = 30.0, -45.0, 0.0
-        is_standard_iso = True
-    else:
-        rx_deg = float(gui_rot[0])
-        ry_deg = float(gui_rot[1])
-        rz_deg = float(gui_rot[2])
-        is_standard_iso = False
+    # Java's GUI camera keeps the model origin and a fixed 16-unit viewport.
+    # Auto-fitting the bounds changes the artist's framing and item size.
+    cx = cy = cz = 8.0
+    gui_disp = model.display.get("gui", {})
+    gui_rot = gui_disp.get("rotation", [0, 0, 0])
+    gui_scale = gui_disp.get("scale", [1, 1, 1])
+    gui_translation = gui_disp.get("translation", [0, 0, 0])
+    rx_deg, ry_deg, rz_deg = [float(value) for value in gui_rot]
 
     rad_x = math.radians(rx_deg)
     rad_y = math.radians(ry_deg)
@@ -330,15 +334,14 @@ def render_model_isometric(
         """Apply the GUI rotation.
 
         Java builds it as Quaternionf.rotationXYZ(rx, ry, rz) = Rx * Ry * Rz, so a vertex is
-        rotated about Z first, then Y, then X. The legacy standard-isometric preset keeps its
-        tuned X -> Y -> Z order so existing block icons do not change.
+        rotated about Z first, then Y, then X, including vanilla block GUI presets.
         """
-        if is_standard_iso:
-            return _rot_z(*_rot_y(*_rot_x(x, y, z)))
         return _rot_x(*_rot_y(*_rot_z(x, y, z)))
 
     def project_point(pt: Tuple[float, float, float]) -> Tuple[float, float, float]:
-        return _rotate(pt[0] - cx, pt[1] - cy, pt[2] - cz)
+        point = _rotate((pt[0] - cx) * gui_scale[0], (pt[1] - cy) * gui_scale[1],
+                        (pt[2] - cz) * gui_scale[2])
+        return tuple(point[i] + gui_translation[i] for i in range(3))
 
     def rotate_normal(norm: Tuple[float, float, float]) -> float:
         return _rotate(norm[0], norm[1], norm[2])[2]
@@ -347,22 +350,7 @@ def render_model_isometric(
     render_size = size * render_scale
     half = render_size / 2.0
 
-    # Dynamic scaling: compute projected bounding box to fit slot perfectly
-    if is_standard_iso:
-        max_dim = max(max_x - min_x, max_y - min_y, max_z - min_z, 1.0)
-        scale = (render_size * 0.88) / (max_dim * 1.57)
-    else:
-        bbox_corners = [
-            (min_x, min_y, min_z), (max_x, min_y, min_z),
-            (min_x, max_y, min_z), (max_x, max_y, min_z),
-            (min_x, min_y, max_z), (max_x, min_y, max_z),
-            (min_x, max_y, max_z), (max_x, max_y, max_z),
-        ]
-        proj_corners = [project_point(c) for c in bbox_corners]
-        span_x = max(p[0] for p in proj_corners) - min(p[0] for p in proj_corners)
-        span_y = max(p[1] for p in proj_corners) - min(p[1] for p in proj_corners)
-        span_max = max(span_x, span_y, 1.0)
-        scale = (render_size * 0.90) / span_max
+    scale = render_size / 16.0
 
     # Face definitions with 3D normal vector & vertex winding order matching UV [top-left, top-right, bottom-right, bottom-left]
     face_defs = {
@@ -376,8 +364,9 @@ def render_model_isometric(
 
     quads = []
     for el in elements:
-        x1, y1, z1 = [float(c) for c in el.get("from", [0, 0, 0])]
-        x2, y2, z2 = [float(c) for c in el.get("to", [16, 16, 16])]
+        start, end = rescaled_element_bounds(el)
+        x1, y1, z1 = start
+        x2, y2, z2 = end
         v = [
             (x1, y1, z1), (x2, y1, z1), (x2, y2, z1), (x1, y2, z1),
             (x1, y1, z2), (x2, y1, z2), (x2, y2, z2), (x1, y2, z2),
@@ -434,12 +423,22 @@ def render_model_isometric(
             quads.append({
                 "pts_proj": pts_proj,
                 "avg_z": avg_z,
-                "shade": shade,
+                "shade": shade if el.get("shade", True) else 1.0,
                 "tex_img": tex_img,
-                "uv": f_data.get("uv", [0, 0, 16, 16]),
+                "uv": java_face_uv_rect(f_name, f_data, el.get("from", [0, 0, 0]),
+                                         el.get("to", [16, 16, 16])),
+                "uv_rotation": int(f_data.get("rotation", 0)),
                 "tintindex": tintindex,
             })
 
+    # Keep ordinary GUI framing unchanged. Only overflow needs a uniform outer
+    # projection scale because Bedrock inventory sprites cannot extend over slots.
+    fitted_gui = False
+    if fit_oversized and quads:
+        extent = max(abs(p[axis]) for q in quads for p in q["pts_proj"] for axis in (0, 1))
+        if extent > 8.0:
+            scale = render_size * 0.46 / extent  # leave room for the Lanczos filter footprint
+            fitted_gui = True
     quads.sort(key=lambda q: q["avg_z"])
 
     canvas = Image.new("RGBA", (render_size, render_size), (0, 0, 0, 0))
@@ -475,6 +474,9 @@ def render_model_isometric(
                 if t_rgb:
                     sub = apply_rgb_tint(sub, t_rgb)
 
+            if q["uv_rotation"]:
+                sub = sub.rotate(-q["uv_rotation"], expand=True)
+
             # Try textured quad mapping with affine transform
             if sub.width > 0 and sub.height > 0:
                 sw, sh = sub.size
@@ -493,7 +495,9 @@ def render_model_isometric(
                         warped = sub_shaded.transform(canvas.size, Image.Transform.AFFINE, params, resample=Image.Resampling.BILINEAR)
                         mask = Image.new("L", canvas.size, 0)
                         ImageDraw.Draw(mask).polygon(pts_2d, fill=255)
-                        canvas.paste(warped, (0, 0), mask)
+                        clipped = Image.new("RGBA", canvas.size)
+                        clipped.paste(warped, (0, 0), mask)
+                        canvas.alpha_composite(clipped)
                         painted = True
                     except Exception:
                         painted = False
@@ -524,9 +528,12 @@ def render_model_isometric(
 
     # Check if anything was rendered
     if canvas.split()[3].getextrema()[1] == 0:
+        if "scale" in gui_disp or "translation" in gui_disp:
+            return canvas
         if loaded_textures:
             first_tex = next(iter(loaded_textures.values()))
             return first_tex.resize((size, size), Image.Resampling.NEAREST)
         return Image.new("RGBA", (size, size), (255, 0, 255, 255))
 
+    canvas.info["j2b_gui_fitted"] = fitted_gui
     return canvas

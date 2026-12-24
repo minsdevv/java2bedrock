@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GEYSER_JAR="${GEYSER_JAR:-/home/minsdev/Workspaces/Minecraft/mcsrv/plugins/Geyser-Spigot.jar}"
+GEYSER_JAR="${GEYSER_JAR:?Set GEYSER_JAR to the local Geyser-Spigot.jar path}"
 CLASSES_DIR="${SCRIPT_DIR}/build/classes"
 OUT_JAR="${SCRIPT_DIR}/J2BCompanionExtension.jar"
 

@@ -1,12 +1,40 @@
 """Builder for Bedrock 1.16.0 Entity/Attachable Geometry (.geo.json)."""
 
+import math
+from itertools import product
 from typing import Any, Dict, List, Optional, Tuple
 from ..parser.item_parser import ParsedJavaModel
 from .math_utils import (
     java_box_to_bedrock_cube,
     java_face_uv_to_bedrock,
     java_rotation_to_bedrock,
+    face_texture_key,
+    rescaled_element_bounds,
 )
+
+
+def model_visible_bounds(model: ParsedJavaModel) -> Dict[str, Any]:
+    """Conservatively enclose long models and their slot poses without resizing them."""
+    radius = 0.0
+    for element in model.elements:
+        start, end = rescaled_element_bounds(element)
+        corners = list(product(*zip(start, end)))
+        if element.get("rotation", {}).get("angle", 0):
+            pivot = element["rotation"].get("origin", [8, 8, 8])
+            # A bounding sphere is invariant under element rotation about its pivot.
+            bound = math.dist(pivot, [8, 8, 8]) + max(math.dist(p, pivot) for p in corners)
+        else:
+            bound = max(math.dist(p, [8, 8, 8]) for p in corners)
+        radius = max(radius, bound)
+    if any(s != [1, 1, 1] for s in model.context_scales.values()):
+        radius += math.sqrt(3) * 16  # axis flips may shift the model centre
+    posed_radius = radius
+    for cfg in model.display.values():
+        size = max(abs(float(v)) for v in cfg.get("scale", [1, 1, 1]))
+        posed_radius = max(posed_radius, radius * size + math.dist(cfg.get("translation", [0, 0, 0]), [0, 0, 0]))
+    diameter = max(4.0, math.ceil((posed_radius * 1.5 + 16) / 8 * 16) / 16)
+    return {"visible_bounds_width": diameter, "visible_bounds_height": diameter,
+            "visible_bounds_offset": [0.0, 0.5, 0.0]}
 
 
 def build_bedrock_geometry(
@@ -26,6 +54,8 @@ def build_bedrock_geometry(
     """
     geometry_id = f"geometry.j2b.{model.short_name}"
     root_bone_name = "root_item"
+    has_local_transform = any(scale != [1, 1, 1] for scale in model.context_scales.values())
+    content_bone = f"{root_bone_name}_local" if has_local_transform else f"{root_bone_name}_z"
 
     root_cubes: List[Dict[str, Any]] = []
     child_bones: List[Dict[str, Any]] = []
@@ -34,7 +64,7 @@ def build_bedrock_geometry(
     for elem in model.elements:
         from_pos = elem.get("from", [0.0, 0.0, 0.0])
         to_pos = elem.get("to", [16.0, 16.0, 16.0])
-        origin, size = java_box_to_bedrock_cube(from_pos, to_pos)
+        origin, size = java_box_to_bedrock_cube(*rescaled_element_bounds(elem))
 
         faces_raw = elem.get("faces", {})
         bedrock_uv: Dict[str, Any] = {}
@@ -42,6 +72,9 @@ def build_bedrock_geometry(
             if not isinstance(face_data, dict):
                 continue
             tex_var = str(face_data.get("texture", "")).lstrip("#")
+            tinted_key = face_texture_key(face_data)
+            if uv_offsets and tinted_key in uv_offsets:
+                tex_var = tinted_key
             if uv_offsets and tex_var in uv_offsets:
                 off_x, off_y, sub_w, sub_h = uv_offsets[tex_var]
                 face_uv = java_face_uv_to_bedrock(
@@ -76,7 +109,7 @@ def build_bedrock_geometry(
         child_bones.append(
             {
                 "name": f"bone_rot_{idx}",
-                "parent": f"{root_bone_name}_z",
+                "parent": content_bone,
                 "pivot": [px, py, pz],
                 "rotation": [rx, ry, rz],
                 "cubes": cubes,
@@ -97,22 +130,32 @@ def build_bedrock_geometry(
             "name": f"{root_bone_name}_z",
             "parent": f"{root_bone_name}_y",
             "pivot": [0.0, 8.0, 0.0],
-            **({"cubes": root_cubes} if root_cubes else {}),
+            **({"cubes": root_cubes} if root_cubes and not has_local_transform else {}),
         },
     ]
+    if has_local_transform:
+        bones.append({
+            # Modern item-node transformations operate on uncentred [0..16]
+            # model vertices, after ItemTransform translates by [-.5,-.5,-.5].
+            "name": f"{root_bone_name}_local",
+            "parent": f"{root_bone_name}_z",
+            "pivot": [8.0, 0.0, -8.0],
+            **({"cubes": root_cubes} if root_cubes else {}),
+        })
     bones.extend(child_bones)
 
     return {
-        "format_version": "1.16.0",
+        "format_version": "1.21.0" if any(
+            face.get("rotation", 0) for elem in model.elements
+            for face in elem.get("faces", {}).values() if isinstance(face, dict)
+        ) else "1.16.0",
         "minecraft:geometry": [
             {
                 "description": {
                     "identifier": geometry_id,
                     "texture_width": tex_width,
                     "texture_height": tex_height,
-                    "visible_bounds_width": 4.0,
-                    "visible_bounds_height": 4.0,
-                    "visible_bounds_offset": [0.0, 0.5, 0.0],
+                    **model_visible_bounds(model),
                 },
                 "bones": bones,
             }
