@@ -106,9 +106,19 @@ python cli.py migrate-furniture \
 `oraxen:furniture/<id>` và attachable J2B dùng bốn bone trong pack Bedrock.
 Lệnh tính đáy từ tám đỉnh của từng khối sau biến đổi. Hỗ trợ góc xoay ngang của
 head và một chỗ ngồi XYZ. Model treo, ghế nhiều tầng và hitbox đặc biệt cần kiểm
-tra thủ công. Bản này cần cầu nối ItemDisplay sang head-slot Armor Stand cho
-Bedrock, ví dụ module bedrock-item-display của MinsCore. Gói Companion đi kèm
-không tự thay thế cầu nối đó.
+tra thủ công.
+
+### Plugin J2BDisplayBridge cho Bedrock
+
+[Tải J2BDisplayBridge 1.0.0.jar](https://github.com/minsdevv/java2bedrock/releases/download/display-bridge-v1.0.0/J2BDisplayBridge-1.0.0.jar) · [Hướng dẫn và xử lý lỗi](display-bridge/README.md)
+
+1. Trên Paper/Purpur **26.3**, cài PacketEvents **2.15.1** và Floodgate hoặc Geyser-Spigot. Nếu Geyser ở proxy, cấu hình Floodgate trên backend.
+2. Chép JAR vào `plugins/` của backend, tắt cầu nối ItemDisplay khác nếu có, rồi khởi động lại. Không cần MinsCore. Companion là extension riêng của Geyser.
+3. Dùng `/j2bdisplay <tên người chơi>` để kiểm tra `Bedrock=true` và số lượt chuyển đổi. Quyền `j2bdisplay.status` mặc định dành cho OP.
+
+Plugin xử lý mọi ItemDisplay cho người chơi Bedrock. Vị trí ngồi và hitbox vẫn do plugin nội thất quản lý.
+
+### Tệp sau khi chuyển đổi
 
 Chọn thư mục đầu ra chưa tồn tại. Sao lưu trước khi thử trên server riêng.
 

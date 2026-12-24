@@ -1,0 +1,14 @@
+name: J2BDisplayBridge
+version: 1.0.0
+main: org.j2b.display.DisplayPlugin
+api-version: '26.3'
+depend: [packetevents]
+softdepend: [floodgate, Geyser-Spigot, MinsCore]
+commands:
+  j2bdisplay:
+    description: Show bridge status and optionally check an online viewer
+    usage: /j2bdisplay [player]
+    permission: j2bdisplay.status
+permissions:
+  j2bdisplay.status:
+    default: op
